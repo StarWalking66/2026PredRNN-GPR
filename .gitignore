@@ -1,0 +1,35 @@
+# Local datasets and generated model outputs
+/data/*
+!/data/README.md
+/model_outcomes/*
+!/model_outcomes/README.md
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Model checkpoints and local run artifacts
+*.ckpt
+*.pth
+*.pt
+*.log
+
+# Virtual environments and local configuration
+.env
+.env.*
+.venv/
+venv/
+
+# Editor, agent, and operating-system metadata
+.vscode/
+.agents/
+.codex/
+.DS_Store
+Thumbs.db
