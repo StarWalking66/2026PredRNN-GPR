@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import patches, rcParams
+from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 
 
@@ -76,6 +77,11 @@ COMPARE_MODEL_MARKERS = {
     "predrnn_gpr": MODEL_MARKERS[0],
     "predrnn": MODEL_MARKERS[1],
     "pfgnet": MODEL_MARKERS[2],
+}
+COMPARE_MODEL_SHORT_LABELS = {
+    "predrnn_gpr": "GPR",
+    "predrnn": "PR",
+    "pfgnet": "PFG",
 }
 OURS_COMPARE_KEYS = {"predrnn_gpr"}
 SCI_TEXT_COLOR = "#111827"
@@ -200,11 +206,24 @@ def resolve_output_prefixes(
     return archive_prefix, latest_prefix
 
 
-def update_latest_outputs(archive_prefix: Path, latest_prefix: Path) -> None:
+def copy_latest_output(source_path: Path, latest_path: Path) -> bool:
+    latest_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(source_path, latest_path)
+    except PermissionError:
+        print(f"Warning: skipped locked latest output (close it and rerun to update): {latest_path}")
+        return False
+    return True
+
+
+def update_latest_outputs(archive_prefix: Path, latest_prefix: Path) -> bool:
     if archive_prefix == latest_prefix:
-        return
+        return True
+    updated_all = True
     for suffix in (".png", ".pdf"):
-        shutil.copy2(archive_prefix.with_suffix(suffix), latest_prefix.with_suffix(suffix))
+        updated = copy_latest_output(archive_prefix.with_suffix(suffix), latest_prefix.with_suffix(suffix))
+        updated_all = updated_all and updated
+    return updated_all
 
 
 def save_vector_line_figure(fig: plt.Figure, output_prefix: Path, dpi: int = 300) -> Tuple[Path, Path]:
@@ -241,6 +260,11 @@ def model_color(model_key: str, model_index: int = 0) -> str:
 
 def model_marker(model_key: str, model_index: int = 0) -> str:
     return COMPARE_MODEL_MARKERS.get(model_key, MODEL_MARKERS[model_index % len(MODEL_MARKERS)])
+
+
+def lighten_color(color: str, amount: float = 0.72) -> Tuple[float, float, float]:
+    rgb = np.asarray(to_rgb(color), dtype=np.float64)
+    return tuple((rgb + (1.0 - rgb) * amount).tolist())
 
 
 def resolve_compare_summary_path(model_key: str, requested_threshold: Optional[float]) -> Path:
@@ -813,6 +837,564 @@ def plot_comparison_table_figure(
     return save_figure(fig, output_prefix, dpi=dpi)
 
 
+def make_grouped_paired_point_range_figure(
+    rows: List[Dict],
+    model_keys: Sequence[str],
+    windows: Sequence[str],
+    metrics: Sequence[str],
+    hotspot_threshold: Optional[float],
+) -> plt.Figure:
+    """Plot paired one-step/rollout means and seed SDs for each model-year."""
+    num_panels = len(metrics)
+    ncols = 2
+    nrows = int(np.ceil(num_panels / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(7.2 * ncols, 4.8 * nrows), squeeze=False)
+
+    rows_by_model_window: Dict[str, Dict[str, Dict]] = {}
+    for row in rows:
+        rows_by_model_window.setdefault(str(row["model_key"]), {})[str(row["window"])] = row
+
+    model_count = len(model_keys)
+    group_gap = 1.15
+    group_step = model_count + group_gap
+    group_centers = np.arange(len(windows), dtype=np.float64) * group_step + (model_count - 1) / 2.0
+    model_positions = {
+        (window, model_key): group_index * group_step + model_index
+        for group_index, window in enumerate(windows)
+        for model_index, model_key in enumerate(model_keys)
+    }
+    all_x = np.asarray(
+        [model_positions[(window, model_key)] for window in windows for model_key in model_keys],
+        dtype=np.float64,
+    )
+    model_tick_labels = [
+        COMPARE_MODEL_SHORT_LABELS.get(model_key, COMPARE_MODEL_LABELS.get(model_key, model_key))
+        for _window in windows
+        for model_key in model_keys
+    ]
+    year_labels = [str(window).replace("window_", "") for window in windows]
+    pair_offset = 0.19
+    half_group_width = model_count / 2.0
+
+    test_group_indices = [index for index, label in enumerate(year_labels) if label == "2024"]
+    validation_group_indices = [index for index in range(len(windows)) if index not in test_group_indices]
+
+    for panel_index, metric in enumerate(metrics):
+        ax = axes[panel_index // ncols][panel_index % ncols]
+        panel_values: List[float] = []
+
+        for group_index in test_group_indices:
+            ax.axvspan(
+                group_centers[group_index] - half_group_width,
+                group_centers[group_index] + half_group_width,
+                facecolor="#f1f3f5",
+                edgecolor="#d1d5db",
+                linewidth=0.85,
+                zorder=0,
+            )
+
+        for boundary_index in range(len(windows) - 1):
+            boundary_x = (group_centers[boundary_index] + group_centers[boundary_index + 1]) / 2.0
+            ax.axvline(boundary_x, color="#d1d5db", linewidth=0.75, linestyle=(0, (2, 3)), zorder=1)
+
+        for window in windows:
+            for model_index, model_key in enumerate(model_keys):
+                model_rows = rows_by_model_window.get(model_key, {})
+                if window not in model_rows:
+                    continue
+                row = model_rows[window]
+                color = model_color(model_key, model_index)
+                is_ours = model_key in OURS_COMPARE_KEYS
+                point_size = 5.0 if is_ours else 4.5
+                base_x = model_positions[(window, model_key)]
+
+                one_step_value = float(row[f"test_one_step_{metric}"])
+                rollout_value = float(row[f"rollout_12m_{metric}"])
+                one_step_std = float(row.get(f"test_one_step_{metric}_std", 0.0))
+                rollout_std = float(row.get(f"rollout_12m_{metric}_std", 0.0))
+                panel_values.extend(
+                    [
+                        one_step_value - one_step_std,
+                        one_step_value + one_step_std,
+                        rollout_value - rollout_std,
+                        rollout_value + rollout_std,
+                    ]
+                )
+
+                one_step_x = base_x - pair_offset
+                rollout_x = base_x + pair_offset
+                errorbar_width = 1.0 if is_ours else 0.9
+                for point_x, point_value, point_std in (
+                    (one_step_x, one_step_value, one_step_std),
+                    (rollout_x, rollout_value, rollout_std),
+                ):
+                    ax.errorbar(
+                        point_x,
+                        point_value,
+                        yerr=point_std,
+                        fmt="none",
+                        ecolor=color,
+                        elinewidth=errorbar_width,
+                        capsize=2.8,
+                        capthick=errorbar_width,
+                        alpha=0.58,
+                        zorder=2,
+                    )
+
+                ax.plot(
+                    [one_step_x, rollout_x],
+                    [one_step_value, rollout_value],
+                    color="white",
+                    linewidth=3.1 if is_ours else 2.8,
+                    alpha=0.92,
+                    solid_capstyle="round",
+                    zorder=3,
+                )
+                ax.plot(
+                    [one_step_x, rollout_x],
+                    [one_step_value, rollout_value],
+                    color=color,
+                    linewidth=1.55 if is_ours else 1.35,
+                    alpha=0.98,
+                    solid_capstyle="round",
+                    zorder=3.1,
+                )
+                ax.plot(
+                    one_step_x,
+                    one_step_value,
+                    linestyle="none",
+                    marker="o",
+                    markersize=point_size,
+                    markerfacecolor=color,
+                    markeredgecolor="white",
+                    markeredgewidth=0.60,
+                    color=color,
+                    zorder=5,
+                )
+                ax.plot(
+                    rollout_x,
+                    rollout_value,
+                    linestyle="none",
+                    marker="o",
+                    markersize=point_size,
+                    markerfacecolor="white",
+                    markeredgecolor=color,
+                    markeredgewidth=1.20,
+                    color=color,
+                    zorder=5,
+                )
+
+        ax.set_xticks(all_x)
+        ax.set_xticklabels(model_tick_labels)
+        ax.tick_params(axis="x", which="major", length=0, pad=23)
+        for center_x, year_label in zip(group_centers, year_labels):
+            ax.text(
+                center_x,
+                -0.045,
+                year_label,
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="top",
+                fontsize=10.6,
+                fontweight="bold",
+                color=SCI_TEXT_COLOR,
+                clip_on=False,
+            )
+
+        direction_arrow = DOWN_ARROW if metric_direction(metric) == "lower" else UP_ARROW
+        panel_title = f"{format_panel_tag(panel_index)} {pretty_metric_display(metric, hotspot_threshold)} {direction_arrow}"
+        ax.set_title(panel_title, loc="center", fontsize=14.5, fontweight="bold", pad=31)
+        ax.grid(axis="y", linestyle="-", linewidth=0.5, alpha=0.16)
+        ax.set_axisbelow(True)
+        ax.tick_params(labelsize=10.8, width=0.9, length=4.0)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.8)
+        ax.spines["bottom"].set_linewidth(0.8)
+        if panel_values:
+            finite_values = [value for value in panel_values if np.isfinite(value)]
+            if finite_values:
+                y_min = min(finite_values)
+                y_max = max(finite_values)
+                y_range = y_max - y_min
+                pad = 0.11 * y_range if y_range > 0 else max(abs(y_max) * 0.08, 0.02)
+                ax.set_ylim(y_min - pad, y_max + pad)
+
+        if validation_group_indices:
+            validation_center = float(np.mean(group_centers[validation_group_indices]))
+            validation_years = [year_labels[index] for index in validation_group_indices]
+            validation_range = validation_years[0] if len(validation_years) == 1 else f"{validation_years[0]}\u2013{validation_years[-1]}"
+            ax.text(
+                validation_center,
+                1.018,
+                f"Validation diagnostics ({validation_range})",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=9.3,
+                color=SCI_MUTED_COLOR,
+                clip_on=False,
+            )
+        for group_index in test_group_indices:
+            ax.text(
+                group_centers[group_index],
+                1.018,
+                f"Independent test ({year_labels[group_index]})",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=9.3,
+                fontweight="bold",
+                color=SCI_TEXT_COLOR,
+                clip_on=False,
+            )
+
+        ax.set_xlim(group_centers[0] - half_group_width, group_centers[-1] + half_group_width)
+
+    for panel_index in range(num_panels, nrows * ncols):
+        axes[panel_index // ncols][panel_index % ncols].axis("off")
+
+    model_handles = [
+        Line2D(
+            [0],
+            [0],
+            color=model_color(model_key, model_index),
+            linewidth=1.1,
+            marker="o",
+            markersize=5.2 if model_key in OURS_COMPARE_KEYS else 4.7,
+            markerfacecolor=model_color(model_key, model_index),
+            markeredgecolor=model_color(model_key, model_index),
+            label=COMPARE_MODEL_LABELS.get(model_key, model_key),
+        )
+        for model_index, model_key in enumerate(model_keys)
+    ]
+    split_handles = [
+        Line2D(
+            [0],
+            [0],
+            color=SCI_TEXT_COLOR,
+            linewidth=0.9,
+            marker="o",
+            markersize=5.0,
+            markerfacecolor=SCI_TEXT_COLOR,
+            markeredgecolor=SCI_TEXT_COLOR,
+            label="One-step forecasting",
+        ),
+        Line2D(
+            [0],
+            [0],
+            color=SCI_TEXT_COLOR,
+            linewidth=0.9,
+            marker="o",
+            markersize=5.0,
+            markerfacecolor="white",
+            markeredgecolor=SCI_TEXT_COLOR,
+            markeredgewidth=1.35,
+            label="Rolling 12-month forecasting",
+        ),
+    ]
+    legend_handles = [*model_handles, *split_handles]
+    fig.legend(
+        handles=legend_handles,
+        loc="lower center",
+        ncol=len(legend_handles),
+        frameon=False,
+        fontsize=10.8,
+        bbox_to_anchor=(0.5, 0.018),
+        handlelength=2.2,
+        columnspacing=1.70,
+    )
+
+    fig.subplots_adjust(left=0.07, right=0.985, bottom=0.165, top=0.89, wspace=0.18, hspace=0.58)
+    return fig
+
+
+def make_grouped_paired_bar_figure(
+    rows: List[Dict],
+    model_keys: Sequence[str],
+    windows: Sequence[str],
+    metrics: Sequence[str],
+    hotspot_threshold: Optional[float],
+) -> plt.Figure:
+    """Plot paired one-step/rolling bars with five-seed SD error bars."""
+    num_panels = len(metrics)
+    ncols = 2
+    nrows = int(np.ceil(num_panels / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(6.4 * ncols, 4.15 * nrows), squeeze=False)
+
+    rows_by_model_window: Dict[str, Dict[str, Dict]] = {}
+    for row in rows:
+        rows_by_model_window.setdefault(str(row["model_key"]), {})[str(row["window"])] = row
+
+    model_count = len(model_keys)
+    group_gap = 1.15
+    group_step = model_count + group_gap
+    group_centers = np.arange(len(windows), dtype=np.float64) * group_step + (model_count - 1) / 2.0
+    model_positions = {
+        (window, model_key): group_index * group_step + model_index
+        for group_index, window in enumerate(windows)
+        for model_index, model_key in enumerate(model_keys)
+    }
+    all_x = np.asarray(
+        [model_positions[(window, model_key)] for window in windows for model_key in model_keys],
+        dtype=np.float64,
+    )
+    model_tick_labels = [
+        COMPARE_MODEL_SHORT_LABELS.get(model_key, COMPARE_MODEL_LABELS.get(model_key, model_key))
+        for _window in windows
+        for model_key in model_keys
+    ]
+    year_labels = [str(window).replace("window_", "") for window in windows]
+    bar_width = 0.27
+    bar_offset = 0.18
+    half_group_width = model_count / 2.0
+
+    test_group_indices = [index for index, label in enumerate(year_labels) if label == "2024"]
+    validation_group_indices = [index for index in range(len(windows)) if index not in test_group_indices]
+
+    for panel_index, metric in enumerate(metrics):
+        ax = axes[panel_index // ncols][panel_index % ncols]
+        panel_bounds: List[float] = []
+        highlighted_pair: Optional[Tuple[float, float, float, float, float]] = None
+
+        for group_index in test_group_indices:
+            ax.axvspan(
+                group_centers[group_index] - half_group_width,
+                group_centers[group_index] + half_group_width,
+                facecolor="#f5f6f7",
+                edgecolor="#d8dde3",
+                linewidth=0.8,
+                zorder=0,
+            )
+
+        for boundary_index in range(len(windows) - 1):
+            boundary_x = (group_centers[boundary_index] + group_centers[boundary_index + 1]) / 2.0
+            ax.axvline(boundary_x, color="#d1d5db", linewidth=0.75, linestyle=(0, (2, 3)), zorder=1)
+
+        for group_index, window in enumerate(windows):
+            for model_index, model_key in enumerate(model_keys):
+                model_rows = rows_by_model_window.get(model_key, {})
+                if window not in model_rows:
+                    continue
+                row = model_rows[window]
+                color = model_color(model_key, model_index)
+                rolling_color = lighten_color(color)
+                base_x = model_positions[(window, model_key)]
+
+                one_step_value = float(row[f"test_one_step_{metric}"])
+                rollout_value = float(row[f"rollout_12m_{metric}"])
+                one_step_std = float(row.get(f"test_one_step_{metric}_std", 0.0))
+                rollout_std = float(row.get(f"rollout_12m_{metric}_std", 0.0))
+                one_step_x = base_x - bar_offset
+                rollout_x = base_x + bar_offset
+                panel_bounds.extend(
+                    [
+                        one_step_value - one_step_std,
+                        one_step_value + one_step_std,
+                        rollout_value - rollout_std,
+                        rollout_value + rollout_std,
+                    ]
+                )
+
+                error_kw = {
+                    "ecolor": SCI_TEXT_COLOR,
+                    "elinewidth": 0.9,
+                    "capsize": 2.8,
+                    "capthick": 0.9,
+                }
+                ax.bar(
+                    one_step_x,
+                    one_step_value,
+                    width=bar_width,
+                    color=color,
+                    edgecolor="#111111",
+                    linewidth=0.65,
+                    yerr=one_step_std,
+                    error_kw=error_kw,
+                    zorder=3,
+                )
+                ax.bar(
+                    rollout_x,
+                    rollout_value,
+                    width=bar_width,
+                    color=rolling_color,
+                    edgecolor="#111111",
+                    linewidth=0.65,
+                    hatch="///",
+                    yerr=rollout_std,
+                    error_kw=error_kw,
+                    zorder=3,
+                )
+
+                if year_labels[group_index] == "2024" and model_key in OURS_COMPARE_KEYS:
+                    highlighted_pair = (
+                        group_centers[group_index],
+                        one_step_value,
+                        one_step_std,
+                        rollout_value,
+                        rollout_std,
+                    )
+
+        ax.set_xticks(all_x)
+        ax.set_xticklabels(model_tick_labels)
+        ax.tick_params(axis="x", which="major", length=0, pad=23)
+        for center_x, year_label in zip(group_centers, year_labels):
+            ax.text(
+                center_x,
+                -0.045,
+                year_label,
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="top",
+                fontsize=10.6,
+                fontweight="bold",
+                color=SCI_TEXT_COLOR,
+                clip_on=False,
+            )
+
+        ax.grid(axis="y", linestyle="-", linewidth=0.5, alpha=0.16)
+        ax.set_axisbelow(True)
+        ax.tick_params(labelsize=10.8, width=0.9, length=4.0)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.8)
+        ax.spines["bottom"].set_linewidth(0.8)
+        ax.axhline(0.0, color=SCI_TEXT_COLOR, linewidth=0.8, zorder=2)
+
+        finite_bounds = [value for value in panel_bounds if np.isfinite(value)]
+        if finite_bounds:
+            data_min = min(finite_bounds)
+            data_max = max(finite_bounds)
+            y_bottom = min(0.0, data_min * 1.08) if data_min < 0.0 else 0.0
+            base_span = max(data_max - y_bottom, 1e-6)
+            y_top = data_max + 0.13 * base_span
+
+            if highlighted_pair is not None:
+                annotation_x, one_value, one_std, roll_value, roll_std = highlighted_pair
+                annotation_y_data = max(one_value + one_std, roll_value + roll_std) + 0.025 * base_span
+                y_top = max(y_top, annotation_y_data + 0.20 * base_span)
+                delta_text = f"{roll_value - one_value:+.4f}".replace("-", "\u2212")
+                ax.text(
+                    annotation_x,
+                    0.84,
+                    delta_text,
+                    transform=ax.get_xaxis_transform(),
+                    ha="center",
+                    va="bottom",
+                    multialignment="center",
+                    fontsize=12.0,
+                    fontweight="bold",
+                    color=SCI_TEXT_COLOR,
+                    linespacing=1.15,
+                    bbox={"facecolor": "#f5f6f7", "edgecolor": "none", "alpha": 0.92, "pad": 0.6},
+                    zorder=5,
+                )
+            ax.set_ylim(y_bottom, y_top)
+
+        if validation_group_indices:
+            validation_center = float(np.mean(group_centers[validation_group_indices]))
+            validation_years = [year_labels[index] for index in validation_group_indices]
+            validation_range = (
+                validation_years[0]
+                if len(validation_years) == 1
+                else f"{validation_years[0]}\u2013{validation_years[-1]}"
+            )
+            ax.text(
+                validation_center,
+                1.018,
+                f"Validation diagnostics ({validation_range})",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=12.0,
+                color=SCI_MUTED_COLOR,
+                clip_on=False,
+            )
+        for group_index in test_group_indices:
+            ax.text(
+                group_centers[group_index],
+                1.018,
+                f"Independent test ({year_labels[group_index]})",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=12.0,
+                fontweight="bold",
+                color=SCI_TEXT_COLOR,
+                clip_on=False,
+            )
+
+        ax.set_xlim(group_centers[0] - half_group_width, group_centers[-1] + half_group_width)
+
+    for panel_index in range(num_panels, nrows * ncols):
+        axes[panel_index // ncols][panel_index % ncols].axis("off")
+
+    model_handles = []
+    for model_index, model_key in enumerate(model_keys):
+        full_label = COMPARE_MODEL_LABELS.get(model_key, model_key).replace(" (ours)", "")
+        short_label = COMPARE_MODEL_SHORT_LABELS.get(model_key, model_key.upper())
+        label = f"{short_label}({full_label})"
+        model_handles.append(
+            patches.Patch(
+                facecolor=model_color(model_key, model_index),
+                edgecolor="#111111",
+                linewidth=0.65,
+                label=label,
+            )
+        )
+    setting_handles = [
+        patches.Patch(
+            facecolor="#6b7280",
+            edgecolor="#111111",
+            linewidth=0.65,
+            label="One-step forecasting",
+        ),
+        patches.Patch(
+            facecolor="#f3f4f6",
+            edgecolor="#111111",
+            linewidth=0.65,
+            hatch="///",
+            label="Rolling 12-month forecasting",
+        ),
+    ]
+    legend_handles = [*model_handles, *setting_handles]
+    fig.legend(
+        handles=legend_handles,
+        loc="lower center",
+        ncol=len(legend_handles),
+        frameon=False,
+        fontsize=12.0,
+        bbox_to_anchor=(0.5, 0.018),
+        handlelength=1.8,
+        columnspacing=1.6,
+    )
+
+    fig.subplots_adjust(left=0.07, right=0.985, bottom=0.235, top=0.91, wspace=0.18, hspace=0.64)
+    flat_axes = np.asarray(axes).ravel()
+    for panel_index, metric in enumerate(metrics):
+        ax = flat_axes[panel_index]
+        bbox = ax.get_position()
+        caption_offset = 0.085 if panel_index // ncols == 0 else 0.12
+        metric_display = pretty_metric_display(metric, hotspot_threshold)
+        if metric.upper() == "R2":
+            metric_display = r"R$^{\mathregular{2}}$"
+        panel_caption = (
+            f"{format_panel_tag(panel_index)} Results of the "
+            f"{metric_display} metric"
+        )
+        fig.text(
+            (bbox.x0 + bbox.x1) / 2.0,
+            bbox.y0 - caption_offset,
+            panel_caption,
+            ha="center",
+            va="top",
+            fontsize=14.5,
+            fontweight="bold",
+            color=SCI_TEXT_COLOR,
+        )
+    return fig
+
+
 def make_comparison_trend_figure(
     rows: List[Dict],
     model_keys: Sequence[str],
@@ -874,7 +1456,7 @@ def make_comparison_trend_figure(
 
         ax.set_xticks(x)
         ax.set_xticklabels(x_labels)
-        ax.set_title(pretty_metric_display(metric, hotspot_threshold), fontsize=14.0, fontweight="bold", pad=8)
+        ax.set_title(pretty_metric_display(metric, hotspot_threshold), fontsize=14.5, fontweight="bold", pad=8)
         ax.grid(axis="y", linestyle="-", linewidth=0.55, alpha=0.22)
         ax.set_axisbelow(True)
         ax.tick_params(labelsize=10.8, width=0.9, length=4.0)
@@ -1000,7 +1582,7 @@ def make_metric_trend_figure(
 
         ax.set_xticks(x)
         ax.set_xticklabels(x_labels)
-        ax.set_title(pretty_metric_display(metric, hotspot_threshold), fontsize=14.4, fontweight="bold")
+        ax.set_title(pretty_metric_display(metric, hotspot_threshold), fontsize=14.5, fontweight="bold")
         ax.grid(axis="y", linestyle="--", alpha=0.25)
         ax.set_axisbelow(True)
         ax.tick_params(labelsize=11)
@@ -1068,11 +1650,11 @@ def main() -> None:
             dpi=args.dpi,
         )
         compare_csv = export_comparison_table_csv(comparison_rows, compare_archive_prefix, output_threshold)
-        update_latest_outputs(compare_archive_prefix, compare_latest_prefix)
+        compare_latest_updated = update_latest_outputs(compare_archive_prefix, compare_latest_prefix)
+        compare_csv_latest_updated = True
         if compare_latest_prefix != compare_archive_prefix:
             latest_csv = compare_latest_prefix.with_suffix(".csv")
-            latest_csv.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(compare_csv, latest_csv)
+            compare_csv_latest_updated = copy_latest_output(compare_csv, latest_csv)
 
         compare_trend_fig = make_comparison_trend_figure(
             comparison_rows,
@@ -1093,20 +1675,82 @@ def main() -> None:
             compare_trend_archive_prefix,
             dpi=args.dpi,
         )
-        update_latest_outputs(compare_trend_archive_prefix, compare_trend_latest_prefix)
+        compare_trend_latest_updated = update_latest_outputs(
+            compare_trend_archive_prefix,
+            compare_trend_latest_prefix,
+        )
+
+        paired_point_fig = make_grouped_paired_point_range_figure(
+            comparison_rows,
+            model_keys=compare_model_keys,
+            windows=windows,
+            metrics=metrics,
+            hotspot_threshold=output_threshold,
+        )
+        paired_point_archive_prefix, paired_point_latest_prefix = resolve_output_prefixes(
+            output_dir,
+            args.output_prefix,
+            "SCI_Temporal_Backtest_Grouped_Paired_Point_Range",
+            output_threshold,
+            len(windows),
+        )
+        paired_point_png, paired_point_pdf = save_vector_line_figure(
+            paired_point_fig,
+            paired_point_archive_prefix,
+            dpi=args.dpi,
+        )
+        paired_point_latest_updated = update_latest_outputs(
+            paired_point_archive_prefix,
+            paired_point_latest_prefix,
+        )
+
+        paired_bar_fig = make_grouped_paired_bar_figure(
+            comparison_rows,
+            model_keys=compare_model_keys,
+            windows=windows,
+            metrics=metrics,
+            hotspot_threshold=output_threshold,
+        )
+        paired_bar_archive_prefix, paired_bar_latest_prefix = resolve_output_prefixes(
+            output_dir,
+            args.output_prefix,
+            "SCI_Temporal_Backtest_Grouped_Paired_Bars",
+            output_threshold,
+            len(windows),
+        )
+        paired_bar_png, paired_bar_pdf = save_vector_line_figure(
+            paired_bar_fig,
+            paired_bar_archive_prefix,
+            dpi=args.dpi,
+        )
+        paired_bar_latest_updated = update_latest_outputs(
+            paired_bar_archive_prefix,
+            paired_bar_latest_prefix,
+        )
 
         print(f"Saved comparison-table archive to: {compare_png}")
         print(f"Saved comparison-table archive to: {compare_pdf}")
         print(f"Saved comparison-table archive to: {compare_csv}")
-        if compare_latest_prefix != compare_archive_prefix:
+        if compare_latest_prefix != compare_archive_prefix and compare_latest_updated:
             print(f"Updated comparison-table latest to: {compare_latest_prefix.with_suffix('.png')}")
             print(f"Updated comparison-table latest to: {compare_latest_prefix.with_suffix('.pdf')}")
+        if compare_latest_prefix != compare_archive_prefix and compare_csv_latest_updated:
             print(f"Updated comparison-table latest to: {compare_latest_prefix.with_suffix('.csv')}")
         print(f"Saved comparison-trend archive to: {compare_trend_png}")
         print(f"Saved comparison-trend archive to: {compare_trend_pdf}")
-        if compare_trend_latest_prefix != compare_trend_archive_prefix:
+        if compare_trend_latest_prefix != compare_trend_archive_prefix and compare_trend_latest_updated:
             print(f"Updated comparison-trend latest to: {compare_trend_latest_prefix.with_suffix('.png')}")
             print(f"Updated comparison-trend latest to: {compare_trend_latest_prefix.with_suffix('.pdf')}")
+        print(f"Saved grouped paired point-range archive to: {paired_point_png}")
+        print(f"Saved grouped paired point-range archive to: {paired_point_pdf}")
+        if paired_point_latest_prefix != paired_point_archive_prefix and paired_point_latest_updated:
+            print(f"Updated grouped paired point-range latest to: {paired_point_latest_prefix.with_suffix('.png')}")
+            print(f"Updated grouped paired point-range latest to: {paired_point_latest_prefix.with_suffix('.pdf')}")
+        print(f"Saved grouped paired-bar archive to: {paired_bar_png}")
+        print(f"Saved grouped paired-bar archive to: {paired_bar_pdf}")
+        if paired_bar_latest_prefix != paired_bar_archive_prefix and paired_bar_latest_updated:
+            print(f"Updated grouped paired-bar latest to: {paired_bar_latest_prefix.with_suffix('.png')}")
+            print(f"Updated grouped paired-bar latest to: {paired_bar_latest_prefix.with_suffix('.pdf')}")
         return
 
     summary_csv = resolve_summary_path(args.summary_csv, args.threshold)
@@ -1140,7 +1784,7 @@ def main() -> None:
         threshold=output_threshold,
         dpi=args.dpi,
     )
-    update_latest_outputs(table_archive_prefix, table_latest_prefix)
+    table_latest_updated = update_latest_outputs(table_archive_prefix, table_latest_prefix)
 
     trend_fig = make_metric_trend_figure(table_rows, metrics, hotspot_threshold)
     trend_archive_prefix, trend_latest_prefix = resolve_output_prefixes(
@@ -1151,17 +1795,17 @@ def main() -> None:
         len(table_rows),
     )
     trend_png, trend_pdf = save_vector_line_figure(trend_fig, trend_archive_prefix, dpi=args.dpi)
-    update_latest_outputs(trend_archive_prefix, trend_latest_prefix)
+    trend_latest_updated = update_latest_outputs(trend_archive_prefix, trend_latest_prefix)
 
     print(f"Loaded summary: {summary_csv}")
     print(f"Saved performance-table archive to: {table_png}")
     print(f"Saved performance-table archive to: {table_pdf}")
-    if table_latest_prefix != table_archive_prefix:
+    if table_latest_prefix != table_archive_prefix and table_latest_updated:
         print(f"Updated performance-table latest to: {table_latest_prefix.with_suffix('.png')}")
         print(f"Updated performance-table latest to: {table_latest_prefix.with_suffix('.pdf')}")
     print(f"Saved trend archive to: {trend_png}")
     print(f"Saved trend archive to: {trend_pdf}")
-    if trend_latest_prefix != trend_archive_prefix:
+    if trend_latest_prefix != trend_archive_prefix and trend_latest_updated:
         print(f"Updated trend latest to: {trend_latest_prefix.with_suffix('.png')}")
         print(f"Updated trend latest to: {trend_latest_prefix.with_suffix('.pdf')}")
 

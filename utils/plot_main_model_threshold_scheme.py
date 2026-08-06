@@ -29,6 +29,10 @@ METRICS = ("CSI", "F1", "Precision", "Recall")
 CSI_COLOR = "#8B0000"
 F1_COLOR = "#00008B"
 TOP_RATIO_COLOR = "#0F766E"
+TOP_RATIO_LINE_COLORS = {
+    "top_30pct": "#009E73",
+    "top_10pct": "#E69F00",
+}
 OBSERVED_COLOR = "#6B7280"
 PREDICTED_COLOR = "#0F766E"
 BAR_EDGE_COLOR = "#111827"
@@ -46,11 +50,17 @@ TOP_RATIO_LINESTYLES = [
 PNG_DPI = 600
 MIN_FULL_WIDTH_PNG_PX = 3740
 OBSERVED_MIN_VISIBLE_ERRORBAR = 0.012
+AXIS_TITLE_FONTFAMILY = "Arial"
+AXIS_TITLE_FONTSIZE = 14.5
 
 
 rcParams["font.family"] = "sans-serif"
-rcParams["font.sans-serif"] = ["DejaVu Sans"]
-rcParams["mathtext.fontset"] = "dejavusans"
+rcParams["font.sans-serif"] = ["Arial", "Helvetica", "DejaVu Sans"]
+rcParams["mathtext.fontset"] = "custom"
+rcParams["mathtext.rm"] = "Arial"
+rcParams["mathtext.it"] = "Arial:italic"
+rcParams["mathtext.bf"] = "Arial:bold"
+rcParams["mathtext.sf"] = "Arial"
 rcParams["axes.linewidth"] = 1.2
 rcParams["xtick.major.width"] = 1.2
 rcParams["ytick.major.width"] = 1.2
@@ -423,7 +433,7 @@ def add_threshold_lines(
             continue
         if scheme.kind == "top_ratio_sensitivity":
             style = {
-                "color": TOP_RATIO_COLOR,
+                "color": TOP_RATIO_LINE_COLORS.get(scheme.name, TOP_RATIO_COLOR),
                 "linestyle": TOP_RATIO_LINESTYLES[top_ratio_index % len(TOP_RATIO_LINESTYLES)],
                 "linewidth": 1.45,
             }
@@ -441,19 +451,29 @@ def add_threshold_lines(
         ax.axvline(scheme.threshold_norm, alpha=0.9, label=label, zorder=3, **style)
 
 
-def add_panel_label(ax: plt.Axes, label: str) -> None:
-    ax.text(
-        -0.082,
-        1.006,
-        label,
-        transform=ax.transAxes,
-        fontsize=15.0,
-        fontweight="bold",
-        color="#111827",
-        ha="left",
-        va="bottom",
-        zorder=20,
-    )
+def add_panel_labels_below(
+    fig: plt.Figure,
+    axes: Sequence[plt.Axes],
+    labels: Sequence[str],
+) -> None:
+    """Center panel labels immediately below each fully rendered subplot."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for ax, label in zip(axes, labels):
+        axes_bbox = ax.get_position()
+        tight_bbox = ax.get_tightbbox(renderer).transformed(fig.transFigure.inverted())
+        fig.text(
+            axes_bbox.x0 + axes_bbox.width / 2.0,
+            tight_bbox.y0 - 0.012,
+            label,
+            fontfamily=AXIS_TITLE_FONTFAMILY,
+            fontsize=AXIS_TITLE_FONTSIZE,
+            fontweight="bold",
+            color="#111827",
+            ha="center",
+            va="top",
+            zorder=20,
+        )
 
 
 def annotate_bar_values(
@@ -501,10 +521,6 @@ def plot_figure(
     fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.2))
     fig.subplots_adjust(left=0.075, right=0.985, top=0.90, bottom=0.13, hspace=0.34, wspace=0.28)
 
-    panel_labels = ("(a)", "(b)", "(c)", "(d)")
-    for ax, label in zip(axes.ravel(), panel_labels):
-        add_panel_label(ax, label)
-
     # Panel (a): validation-derived hotspot area ratio.
     ax = axes[0, 0]
     area_thresholds = np.linspace(0.0, 1.0, 401)
@@ -518,30 +534,46 @@ def plot_figure(
                 scheme.threshold_norm,
                 scheme.validation_target_ratio,
                 s=36,
-                color=TOP_RATIO_COLOR,
+                color="#000000",
                 zorder=4,
             )
-            label_offset = (-10, 14) if "30%" in scheme.label else (10, 14)
-            ha = "right" if "30%" in scheme.label else "left"
             ax.annotate(
                 scheme.label.split("\n")[0],
                 xy=(scheme.threshold_norm, scheme.validation_target_ratio),
-                xytext=label_offset,
+                xytext=(0, 12),
                 textcoords="offset points",
                 fontsize=8.5,
-                color=TOP_RATIO_COLOR,
-                ha=ha,
+                color="#000000",
+                ha="center",
                 va="bottom",
+                zorder=5,
             )
     add_threshold_lines(ax, schemes)
-    ax.set_xlabel("Normalized threshold", fontsize=9.8, labelpad=0)
-    ax.xaxis.set_label_coords(0.5, -0.055)
-    ax.set_ylabel("Validation hotspot-area ratio", fontsize=11)
+    ax.set_xlabel(
+        "Normalized threshold",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+        labelpad=0,
+    )
+    ax.xaxis.set_label_coords(0.5, -0.075)
+    ax.set_ylabel(
+        "Validation hotspot-area ratio",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+    )
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.02)
     ax.grid(True, linestyle="--", alpha=0.18, linewidth=0.6)
     secax = ax.secondary_xaxis("top", functions=(lambda x: x * train_99p, lambda x: x / max(train_99p, 1e-8)))
-    secax.set_xlabel("Fishing intensity (h day$^{-1}$)", fontsize=9.5, labelpad=7)
+    secax.set_xlabel(
+        "Fishing intensity (h day⁻¹)",
+        fontfamily=[AXIS_TITLE_FONTFAMILY, "DejaVu Sans"],
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+        labelpad=7,
+    )
     secax.tick_params(labelsize=8.5)
     ax.legend(frameon=False, fontsize=8.5, loc="upper right")
 
@@ -552,9 +584,20 @@ def plot_figure(
         y = np.asarray([row[f"{metric_name}_mean"] for row in scan_rows], dtype=np.float64)
         ax.plot(x, y, color=color, linewidth=width, label=metric_name)
     add_threshold_lines(ax, schemes, include_top_sensitivity=True)
-    ax.set_xlabel("Normalized threshold", fontsize=9.8, labelpad=0)
-    ax.xaxis.set_label_coords(0.5, -0.055)
-    ax.set_ylabel("Metric score", fontsize=11)
+    ax.set_xlabel(
+        "Normalized threshold",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+        labelpad=0,
+    )
+    ax.xaxis.set_label_coords(0.5, -0.075)
+    ax.set_ylabel(
+        "Metric score",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+    )
     top_line_max = max(
         (scheme.threshold_norm for scheme in schemes if scheme.kind == "top_ratio_sensitivity"),
         default=scan_max,
@@ -563,7 +606,13 @@ def plot_figure(
     ax.set_ylim(0.0, 1.02)
     ax.grid(True, linestyle="--", alpha=0.18, linewidth=0.6)
     secax = ax.secondary_xaxis("top", functions=(lambda x: x * train_99p, lambda x: x / max(train_99p, 1e-8)))
-    secax.set_xlabel("Fishing intensity (h day$^{-1}$)", fontsize=9.5, labelpad=7)
+    secax.set_xlabel(
+        "Fishing intensity (h day⁻¹)",
+        fontfamily=[AXIS_TITLE_FONTFAMILY, "DejaVu Sans"],
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+        labelpad=7,
+    )
     secax.tick_params(labelsize=8.5)
     handles, labels = ax.get_legend_handles_labels()
     kept = []
@@ -572,14 +621,38 @@ def plot_figure(
         if label not in seen:
             kept.append((handle, label))
             seen.add(label)
-    ax.legend(
-        [item[0] for item in kept],
-        [item[1] for item in kept],
+
+    handle_by_label = {label: handle for handle, label in kept}
+    metric_labels = [label for label in ("CSI", "F1") if label in handle_by_label]
+    threshold_prefix_order = ("top 20%", "Otsu", "top 10%", "top 30%", "ref.")
+    threshold_labels = [
+        label
+        for prefix in threshold_prefix_order
+        for label in handle_by_label
+        if label.startswith(prefix)
+    ]
+
+    metric_legend = ax.legend(
+        [handle_by_label[label] for label in metric_labels],
+        metric_labels,
         frameon=False,
         fontsize=7.8,
-        loc="upper right",
-        ncol=2,
-        columnspacing=1.2,
+        loc="upper left",
+        bbox_to_anchor=(0.56, 0.975),
+        borderaxespad=0.0,
+        ncol=1,
+        handlelength=2.8,
+    )
+    ax.add_artist(metric_legend)
+    ax.legend(
+        [handle_by_label[label] for label in threshold_labels],
+        threshold_labels,
+        frameon=False,
+        fontsize=7.8,
+        loc="upper left",
+        bbox_to_anchor=(0.69, 0.975),
+        borderaxespad=0.0,
+        ncol=1,
         handlelength=2.8,
     )
 
@@ -633,9 +706,15 @@ def plot_figure(
     )
     annotate_bar_values(ax, csi_bars, csi, csi_std, y_offset=0.014)
     annotate_bar_values(ax, f1_bars, f1, f1_std, y_offset=0.014)
-    ax.set_ylabel("Metric score", fontsize=11)
+    ax.set_ylabel(
+        "Metric score",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+    )
     ax.set_xticks(xpos)
-    ax.set_xticklabels(labels, fontsize=8.3, rotation=28, ha="right", rotation_mode="anchor")
+    ax.set_xticklabels(labels, fontsize=9.5, rotation=0, ha="center")
+    ax.tick_params(axis="x", pad=8.0)
     ax.set_ylim(0.0, 1.08)
     ax.grid(axis="y", linestyle="--", alpha=0.18, linewidth=0.6)
     ax.legend(frameon=False, fontsize=9, loc="upper right")
@@ -677,9 +756,15 @@ def plot_figure(
     )
     annotate_bar_values(ax, observed_bars, target_ratio, target_std, y_offset=0.010)
     annotate_bar_values(ax, predicted_bars, pred_ratio, pred_std, y_offset=0.010)
-    ax.set_ylabel("Area ratio", fontsize=11)
+    ax.set_ylabel(
+        "Area ratio",
+        fontfamily=AXIS_TITLE_FONTFAMILY,
+        fontsize=AXIS_TITLE_FONTSIZE,
+        fontweight="bold",
+    )
     ax.set_xticks(xpos)
-    ax.set_xticklabels(labels, fontsize=8.3, rotation=28, ha="right", rotation_mode="anchor")
+    ax.set_xticklabels(labels, fontsize=9.5, rotation=0, ha="center")
+    ax.tick_params(axis="x", pad=8.0)
     ratio_top = max(
         0.45,
         float(np.max(target_ratio + target_std)) + 0.07,
@@ -688,6 +773,8 @@ def plot_figure(
     ax.set_ylim(0.0, min(1.0, ratio_top))
     ax.grid(axis="y", linestyle="--", alpha=0.18, linewidth=0.6)
     ax.legend(frameon=False, fontsize=8.6, loc="upper right")
+
+    add_panel_labels_below(fig, axes.ravel(), ("(a)", "(b)", "(c)", "(d)"))
 
     png_path = output_prefix.with_suffix(".png")
     pdf_path = output_prefix.with_suffix(".pdf")

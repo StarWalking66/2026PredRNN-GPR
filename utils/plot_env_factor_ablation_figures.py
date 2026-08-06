@@ -47,6 +47,9 @@ DOWN_ARROW = "\u2193"
 UP_ARROW = "\u2191"
 PNG_DPI = 600
 MIN_FULL_WIDTH_PNG_PX = 3740
+POINTS_PER_INCH = 72.0
+GAIN_BAR_CANVAS_SIZE_PT = (915.9, 616.3)
+GAIN_BAR_FIGSIZE_IN = tuple(size / POINTS_PER_INCH for size in GAIN_BAR_CANVAS_SIZE_PT)
 GAIN_POSITIVE_COLOR = "#0072B2"
 GAIN_NEGATIVE_COLOR = "#E69F00"
 GAIN_BAR_EDGE_COLOR = "#111827"
@@ -223,8 +226,8 @@ def save_gain_bar_figure(fig: plt.Figure, output_prefix: Path) -> Tuple[Path, Pa
             f"Tight PNG export would be {png_width_px}px wide; "
             f"expected at least {MIN_FULL_WIDTH_PNG_PX}px for full-width output."
         )
-    fig.savefig(png_path, dpi=PNG_DPI, bbox_inches="tight", facecolor="white")
-    fig.savefig(pdf_path, bbox_inches="tight", facecolor="white")
+    fig.savefig(png_path, dpi=PNG_DPI, facecolor="white")
+    fig.savefig(pdf_path, facecolor="white")
     plt.close(fig)
     return png_path, pdf_path
 
@@ -290,6 +293,24 @@ def pretty_metric_display(metric_name: str, hotspot_threshold: Optional[float]) 
     return label
 
 
+def gain_panel_caption(
+    panel_idx: int,
+    metric_name: str,
+    hotspot_threshold: Optional[float],
+) -> str:
+    metric = metric_name.upper()
+    if metric in {"CSI", "F1"} and hotspot_threshold is not None:
+        metric_label = f"{metric}@{hotspot_threshold:.4f}"
+    elif metric == "R2":
+        metric_label = r"R$^{\mathregular{2}}$"
+    elif metric == "RMSE":
+        metric_label = metric
+    else:
+        metric_label = pretty_metric_display(metric_name, hotspot_threshold)
+    panel_tag = f"({chr(ord('a') + panel_idx)})"
+    return f"{panel_tag} Results of the {metric_label} metric"
+
+
 def make_gain_bar_figure(
     full_row: Dict,
     drop_rows: Dict[str, Dict],
@@ -302,7 +323,7 @@ def make_gain_bar_figure(
     num_panels = len(metrics)
     ncols = 2
     nrows = int(np.ceil(num_panels / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(7.6 * ncols, 4.8 * nrows), squeeze=False)
+    fig, axes = plt.subplots(nrows, ncols, figsize=GAIN_BAR_FIGSIZE_IN, squeeze=False)
 
     x = np.arange(len(factors), dtype=np.float64)
     factor_labels = [f"-{name}" for name in factors]
@@ -377,11 +398,17 @@ def make_gain_bar_figure(
 
         ax.axhline(0.0, color="#374151", linewidth=1.0, alpha=0.9)
         ax.set_xticks(x)
-        ax.set_xticklabels(factor_labels, rotation=24, ha="right", rotation_mode="anchor", fontsize=11.2)
-        ax.set_title(pretty_metric_display(metric, hotspot_threshold), fontsize=14.8, fontweight="bold")
+        ax.set_xticklabels(factor_labels, rotation=0, ha="center", fontsize=11.2)
+        ax.set_xlabel(
+            gain_panel_caption(panel_idx, metric, hotspot_threshold),
+            fontfamily="Arial",
+            fontsize=14.5,
+            fontweight="bold",
+            labelpad=16.0,
+        )
         ax.grid(axis="y", linestyle="--", alpha=0.25, zorder=0)
         ax.tick_params(axis="y", labelsize=11.0)
-        ax.tick_params(axis="x", labelsize=11.2)
+        ax.tick_params(axis="x", labelsize=11.2, pad=8.0)
         ax.set_ylim(y_min - label_pad, y_max + label_pad)
 
     for panel_idx in range(num_panels, nrows * ncols):
